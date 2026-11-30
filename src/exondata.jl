@@ -42,56 +42,68 @@ end
 clean_string(s)::String = ismissing(s) ? "" : strip(string(s), ['"', ' ', '\t'])
 
 """
-    load_exondata(file::AbstractString)::ExonData
+    dataframe_to_models(df::AbstractDataFrame)::Vector{TranscriptModel}
 
-Loads a gzipped or uncompressed exondata file (e.g. gencode.v49.annotation.exondata.gtf.gz)
-into an indexed `ExonData` structure organized by chromosome.
+Converts a DataFrame of exondata rows into a `Vector{TranscriptModel}`.
 """
-function load_exondata(file::AbstractString)::ExonData
-    !isfile(file) && error("ExonData file not found: $file")
-    
-    df = CSV.read(file, DataFrame; stringtype=String)
-    by_chrom = Dict{String, Vector{TranscriptModel}}()
-
-    chroms        = df.chrom
-    strands       = df.strand
-    gene_types    = hasproperty(df, :GeneType) ? df.GeneType : fill("", nrow(df))
-    gene_ids      = hasproperty(df, :GeneID) ? df.GeneID : fill("", nrow(df))
-    gene_names    = hasproperty(df, :GeneName) ? df.GeneName : fill("", nrow(df))
+function dataframe_to_models(df::AbstractDataFrame)::Vector{TranscriptModel}
+    models = Vector{TranscriptModel}(undef, nrow(df))
+    chroms         = df.chrom
+    strands        = df.strand
+    gene_types     = hasproperty(df, :GeneType) ? df.GeneType : fill("", nrow(df))
+    gene_ids       = hasproperty(df, :GeneID) ? df.GeneID : fill("", nrow(df))
+    gene_names     = hasproperty(df, :GeneName) ? df.GeneName : fill("", nrow(df))
     transcript_ids = hasproperty(df, :TranscriptID) ? df.TranscriptID : fill("", nrow(df))
-    starts        = df.start
-    stops         = df.stop
-    exon_starts   = hasproperty(df, :exon_starts) ? df.exon_starts : fill("", nrow(df))
-    exon_stops    = hasproperty(df, :exon_stops) ? df.exon_stops : fill("", nrow(df))
+    starts         = df.start
+    stops          = df.stop
+    exon_starts    = hasproperty(df, :exon_starts) ? df.exon_starts : fill("", nrow(df))
+    exon_stops     = hasproperty(df, :exon_stops) ? df.exon_stops : fill("", nrow(df))
 
     for i in 1:nrow(df)
         c = clean_string(chroms[i])
         str_val = clean_string(strands[i])
-        strand = (str_val == "+" || str_val == "1")
-        
-        gt = clean_string(gene_types[i])
+        strand = (str_val == "+" || str_val == "1" || str_val == "true")
+
+        gt  = clean_string(gene_types[i])
         gid = clean_string(gene_ids[i])
-        gn = clean_string(gene_names[i])
+        gn  = clean_string(gene_names[i])
         tid = clean_string(transcript_ids[i])
-        
-        s = Int(starts[i])
-        e = Int(stops[i])
+
+        s  = Int(starts[i])
+        e  = Int(stops[i])
         es = parse_coord_list(exon_starts[i])
         ee = parse_coord_list(exon_stops[i])
 
-        tm = TranscriptModel(c, strand, gt, gid, gn, tid, s, e, es, ee)
-        if !haskey(by_chrom, c)
-            by_chrom[c] = TranscriptModel[]
-        end
-        push!(by_chrom[c], tm)
+        models[i] = TranscriptModel(c, strand, gt, gid, gn, tid, s, e, es, ee)
     end
+    return models
+end
 
-    # Sort each chromosome vector by start coordinate for fast searching
-    for (c, list) in by_chrom
+"""
+    load_exondata(df::AbstractDataFrame)::ExonData
+    load_exondata(file::AbstractString)::ExonData
+
+Loads a gzipped or uncompressed exondata file (e.g. gencode.v49.annotation.exondata.gtf.gz)
+or an already-loaded `DataFrame` into an indexed `ExonData` structure organized by chromosome.
+"""
+function load_exondata(df::AbstractDataFrame)::ExonData
+    by_chrom = Dict{String, Vector{TranscriptModel}}()
+    for tm in dataframe_to_models(df)
+        list = get!(by_chrom, tm.chrom) do
+            TranscriptModel[]
+        end
+        push!(list, tm)
+    end
+    for (_, list) in by_chrom
         sort!(list, by = m -> (m.start, m.stop))
     end
-
     return ExonData(by_chrom)
+end
+
+function load_exondata(file::AbstractString)::ExonData
+    !isfile(file) && error("ExonData file not found: $file")
+    df = CSV.read(file, DataFrame; stringtype=String)
+    return load_exondata(df)
 end
 
 """
@@ -245,12 +257,19 @@ end
 
 """
     plot_genemodels!(ax, models::Vector{TranscriptModel}, loc::UnitRange{Int}; 
-                     longest_only::Bool=true, exon_height=0.4, buffer=1000, color=:darkslateblue)
+                     longest_only::Bool=true, show_transcript_id::Bool=!longest_only,
+                     exon_height=0.4, buffer=1000, color=:darkslateblue, rows=nothing)
+    plot_genemodels!(ax, model::TranscriptModel, loc::UnitRange{Int}; kwargs...)
+    plot_genemodels!(ax, df::AbstractDataFrame, loc::UnitRange{Int}; longest_only::Bool=false, kwargs...)
+    plot_genemodels!(ax, row::DataFrameRow, loc::UnitRange{Int}; kwargs...)
+    plot_genemodels!(ax, exondata::ExonData, chrom::AbstractString, loc::UnitRange{Int};
+                     transcript_id=nothing, gene_name=nothing, longest_only::Bool=true, kwargs...)
 
 Plots gene models (intron lines, exon rectangles, and gene name labels) onto the given Axis `ax`.
 """
 function plot_genemodels!(ax, models::Vector{TranscriptModel}, loc::UnitRange{Int}; 
-                          longest_only::Bool=true, exon_height=0.4, buffer=1000, color=:darkslateblue, rows=nothing)
+                          longest_only::Bool=true, show_transcript_id::Bool=!longest_only,
+                          exon_height=0.4, buffer=1000, color=:darkslateblue, rows=nothing)
     filtered = longest_only ? filter_gene_models(models; longest_only=true) : models
     if isempty(filtered)
         # Empty placeholder axis
@@ -288,7 +307,9 @@ function plot_genemodels!(ax, models::Vector{TranscriptModel}, loc::UnitRange{In
         vis_stop  = min(m.stop, last(loc))
         mid_label = clamp(div(vis_start + vis_stop, 2), first(loc) + margin, last(loc) - margin)
         strand_sym = m.strand ? " →" : " ←"
-        label_text = longest_only ? string(m.genename, strand_sym) : string(m.genename, " (", first(split(m.transcriptid, '.')), ")", strand_sym)
+        label_text = (!show_transcript_id || isempty(m.transcriptid)) ?
+            string(m.genename, strand_sym) :
+            string(m.genename, " (", first(split(m.transcriptid, '.')), ")", strand_sym)
         text!(ax, mid_label, r + exon_height / 2 + 0.12; 
               text=label_text, align=(:center, :bottom), fontsize=9, font=:bold, color=:black)
     end
@@ -298,4 +319,39 @@ function plot_genemodels!(ax, models::Vector{TranscriptModel}, loc::UnitRange{In
     ylims!(ax, 0.4, max_row + 0.7)
     xlims!(ax, first(loc), last(loc))
     return ax
+end
+
+function plot_genemodels!(ax, model::TranscriptModel, loc::UnitRange{Int}; longest_only::Bool=false, kwargs...)
+    return plot_genemodels!(ax, [model], loc; longest_only=longest_only, kwargs...)
+end
+
+function plot_genemodels!(ax, df::AbstractDataFrame, loc::UnitRange{Int}; longest_only::Bool=false, kwargs...)
+    models = filter(m -> m.start <= last(loc) && m.stop >= first(loc), dataframe_to_models(df))
+    return plot_genemodels!(ax, models, loc; longest_only=longest_only, kwargs...)
+end
+
+function plot_genemodels!(ax, row::DataFrameRow, loc::UnitRange{Int}; longest_only::Bool=false, kwargs...)
+    return plot_genemodels!(ax, DataFrame(row), loc; longest_only=longest_only, kwargs...)
+end
+
+function plot_genemodels!(
+    ax,
+    exondata::ExonData,
+    chrom::AbstractString,
+    loc::UnitRange{Int};
+    transcript_id::Union{Nothing, AbstractString} = nothing,
+    gene_name::Union{Nothing, AbstractString} = nothing,
+    longest_only::Bool = isnothing(transcript_id),
+    kwargs...
+)
+    annot = annotate_locus(exondata, chrom, loc)
+    models = annot.transcripts
+    if !isnothing(gene_name)
+        models = filter(m -> m.genename == gene_name, models)
+    end
+    if !isnothing(transcript_id)
+        tid_prefix = first(split(String(transcript_id), '.'))
+        models = filter(m -> m.transcriptid == transcript_id || first(split(m.transcriptid, '.')) == tid_prefix, models)
+    end
+    return plot_genemodels!(ax, models, loc; longest_only=longest_only, kwargs...)
 end
