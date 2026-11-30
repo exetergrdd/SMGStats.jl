@@ -41,7 +41,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Run Julia with the project environment active
-# We execute the `main` function (defined by @main in src/main.jl)
-# passing all remaining command line arguments ("${ARGS[@]}")
-exec "$JULIA" --project="$PROJECT_ROOT" -t "$THREADS" -e 'using SMGStats; SMGStats.julia_main()' -- "${ARGS[@]}"
+# Parse arguments via lightweight src/cli.jl (ArgParse only) BEFORE loading SMGStats/Makie,
+# so `--help`, subcommand `--help`, and invalid-flag errors exit in ~0.4s.
+exec "$JULIA" --startup-file=no --project="$PROJECT_ROOT" -t "$THREADS" \
+  -e 'include(joinpath(popfirst!(ARGS), "src", "cli.jl")); banner(); parsed_args = parse_commandline(ARGS); using SMGStats; exit(SMGStats.run_cli(parsed_args))' \
+  -- "$PROJECT_ROOT" "${ARGS[@]}"
